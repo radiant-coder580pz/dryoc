@@ -3,6 +3,16 @@
 //! [`OnetimeAuth`] implements libsodium's one-time authentication, based on the
 //! Poly1305 message authentication code.
 //!
+//! Use [`OnetimeAuth`] to authenticate messages when:
+//!
+//! * you want to exchange many small messages, such as in an online protocol
+//! * you can generate a unique key for each message you're authenticating,
+//!   i.e., using a key and a nonce
+//!
+//! Do not reuse the same key for difference messages with [`OnetimeAuth`], as
+//! it provides an opportunity for an attacker to discover the key.
+//!
+//!
 //! # Rustaceous API example, one-time interface
 //!
 //! ```
@@ -12,11 +22,13 @@
 //! // Generate a random key
 //! let key = Key::gen();
 //!
-//! // Compute the mac in one shot
-//! let mac = OnetimeAuth::compute_to_vec(&key, b"Data to authenticate");
+//! // Compute the mac in one shot. Here we clone the key for the purpose of this
+//! // example, but normally you would not do this as you never want to re-use a
+//! // key.
+//! let mac = OnetimeAuth::compute_to_vec(key.clone(), b"Data to authenticate");
 //!
 //! // Verify the mac
-//! OnetimeAuth::compute_and_verify(&mac, &key, b"Data to authenticate").expect("verify failed");
+//! OnetimeAuth::compute_and_verify(&mac, key, b"Data to authenticate").expect("verify failed");
 //! ```
 //!
 //! # Rustaceous API example, incremental interface
@@ -28,20 +40,20 @@
 //! // Generate a random key
 //! let key = Key::gen();
 //!
-//! // Initialize the MAC
-//! let mut mac = OnetimeAuth::new(&key);
+//! // Initialize the MAC, clone the key (don't do this)
+//! let mut mac = OnetimeAuth::new(key.clone());
 //! mac.update(b"Multi-part");
 //! mac.update(b"data");
 //! let mac = mac.finalize_to_vec();
 //!
-//! // Verify it's correct
-//! let mut verify_mac = OnetimeAuth::new(&key);
+//! // Verify it's correct, clone the key (don't do this)
+//! let mut verify_mac = OnetimeAuth::new(key.clone());
 //! verify_mac.update(b"Multi-part");
 //! verify_mac.update(b"data");
 //! verify_mac.verify(&mac).expect("verify failed");
 //!
-//! // Check that invalid data fails
-//! let mut verify_mac = OnetimeAuth::new(&key);
+//! // Check that invalid data fails, consume the key
+//! let mut verify_mac = OnetimeAuth::new(key);
 //! verify_mac.update(b"Multi-part");
 //! verify_mac.update(b"bad data");
 //! verify_mac
@@ -83,7 +95,8 @@ pub mod protected {
     //! let key = Key::gen_readonly_locked().expect("gen failed");
     //! let input =
     //!     HeapBytes::from_slice_into_readonly_locked(b"super secret input").expect("input failed");
-    //! let mac: Locked<Mac> = OnetimeAuth::compute(&key, &input);
+    //! // Compute the message authentication code, consuming the key.
+    //! let mac: Locked<Mac> = OnetimeAuth::compute(key, &input);
     //! ```
     use super::*;
     pub use crate::protected::*;
@@ -105,13 +118,14 @@ pub struct OnetimeAuth {
 
 impl OnetimeAuth {
     /// Single-part interface for [`OnetimeAuth`]. Computes (and returns) the
-    /// message authentication code for `input` using `key`.
+    /// message authentication code for `input` using `key`. The `key` is
+    /// consumed to prevent accidental re-use of the same key.
     pub fn compute<
         Key: ByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>,
         Input: Bytes,
         Output: NewByteArray<CRYPTO_ONETIMEAUTH_BYTES>,
     >(
-        key: &Key,
+        key: Key,
         input: &Input,
     ) -> Output {
         let mut output = Output::new_byte_array();
@@ -120,30 +134,33 @@ impl OnetimeAuth {
     }
 
     /// Convience wrapper around [`OnetimeAuth::compute`]. Returns the message
-    /// authentication code as a [`Vec`].
+    /// authentication code as a [`Vec`]. The `key` is
+    /// consumed to prevent accidental re-use of the same key.
     pub fn compute_to_vec<Key: ByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>, Input: Bytes>(
-        key: &Key,
+        key: Key,
         input: &Input,
     ) -> Vec<u8> {
         Self::compute(key, input)
     }
 
     /// Verifies the message authentication code `other_mac` matches the
-    /// expected code for `key` and `input`.
+    /// expected code for `key` and `input`. The `key` is
+    /// consumed to prevent accidental re-use of the same key.
     pub fn compute_and_verify<
         OtherMac: ByteArray<CRYPTO_ONETIMEAUTH_BYTES>,
         Key: ByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>,
         Input: Bytes,
     >(
         other_mac: &OtherMac,
-        key: &Key,
+        key: Key,
         input: &Input,
     ) -> Result<(), Error> {
         crypto_onetimeauth_verify(other_mac.as_array(), input.as_slice(), key.as_array())
     }
 
-    /// Returns a new one-time authenticator for `key`.
-    pub fn new<Key: ByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>>(key: &Key) -> Self {
+    /// Returns a new one-time authenticator for `key`. The `key` is
+    /// consumed to prevent accidental re-use of the same key.
+    pub fn new<Key: ByteArray<CRYPTO_ONETIMEAUTH_KEYBYTES>>(key: Key) -> Self {
         Self {
             state: crypto_onetimeauth_init(key.as_array()),
         }
@@ -197,27 +214,26 @@ mod tests {
     #[test]
     fn test_single_part() {
         let key = Key::gen();
-        let mac = OnetimeAuth::compute_to_vec(&key, b"Data to authenticate");
+        let mac = OnetimeAuth::compute_to_vec(key.clone(), b"Data to authenticate");
 
-        OnetimeAuth::compute_and_verify(&mac, &key, b"Data to authenticate")
-            .expect("verify failed");
+        OnetimeAuth::compute_and_verify(&mac, key, b"Data to authenticate").expect("verify failed");
     }
 
     #[test]
     fn test_multi_part() {
         let key = Key::gen();
 
-        let mut mac = OnetimeAuth::new(&key);
+        let mut mac = OnetimeAuth::new(key.clone());
         mac.update(b"Multi-part");
         mac.update(b"data");
         let mac = mac.finalize_to_vec();
 
-        let mut verify_mac = OnetimeAuth::new(&key);
+        let mut verify_mac = OnetimeAuth::new(key.clone());
         verify_mac.update(b"Multi-part");
         verify_mac.update(b"data");
         verify_mac.verify(&mac).expect("verify failed");
 
-        let mut verify_mac = OnetimeAuth::new(&key);
+        let mut verify_mac = OnetimeAuth::new(key.clone());
         verify_mac.update(b"Multi-part");
         verify_mac.update(b"bad data");
         verify_mac
