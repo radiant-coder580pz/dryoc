@@ -23,7 +23,7 @@ jobs:
           toolchain: nightly
       - run: cargo tarpaulin --features serde,nightly --out Xml
       - name: Upload to codecov.io
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v5
         if: github.repository == 'brndnmtthws/dryoc'
         with:
           fail_ci_if_error: true
